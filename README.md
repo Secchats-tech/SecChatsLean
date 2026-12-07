@@ -47,6 +47,23 @@ between.
 (`/pollgroups`). Such a device sees exactly what a single-mailbox device sees (`view_run`), so the result
 carries over. But the timestamps must then be ordered across all groups, not just within each one.
 
+### Wire format: messages survive encoding
+
+Files: `SecChatsLean/Json.lean`, `SecChatsLean/Wire.lean`.
+
+Every chat message, reaction, edit and deletion travels as a `Message` JSON object, encrypted with the
+channel key.
+
+**`parse_print`.** For the flat JSON objects the protocol uses (values `null`, integers or strings),
+parsing a printed object gives back the same object. That holds for every string of Unicode characters,
+quotes, backslashes and control characters included, and for every integer. The parser also reads the
+escapes other clients write: Gson's `\u003d` for `=`, iOS's `\/`, short escapes, and blanks between
+tokens.
+
+**`decode_encode`, `decodeText_printText`.** A `Message` whose ids and timestamp fit in a signed 64-bit
+integer survives encoding to JSON text and decoding back unchanged. The decoder reads members in any order,
+fills in defaults for missing optional ones, and rejects ids outside the 64-bit range.
+
 All proofs use core Lean only, with no Mathlib. They rely only on Lean's standard axioms: `propext` and
 `Quot.sound`, plus `Classical.choice` for some of the counterexamples. There is no `sorry` and no
 `native_decide`.
@@ -77,6 +94,13 @@ protects the requester and the first device.
 | Handshake conformance, random traces | 650 traces, 0 mismatches |
 | Delivery conformance, random traces, five devices per trace | 220 traces, 0 mismatches |
 | Delivery stress, 5 × 500 and 2 × 1,000 concurrent messages | 0 lost, 0 duplicates |
+| Browser message encoder and decoder against the Lean wire format, 4 directions | 2,600 messages, 0 failures |
+
+The browser client cannot use plain `JSON.parse` for messages. JavaScript numbers hold integers exactly only
+up to 2^53, and about four in five random 64-bit message ids would change. So it turns the two id members
+into strings by a text substitution before parsing. The wire suite checks that decoder against the proven
+codec, and a probe confirmed the substitution cannot reach inside a string such as a name containing
+`"messageId":12`.
 
 ## Build and check the proofs
 
@@ -99,6 +123,19 @@ printf 'device 0 0\npost 0 1\npoll 0\npost 0 2\npoll 0\n' | lake env lean --run 
 
 On macOS 26 with Lean 4.14, the native binary from `lake build oracle` is refused by the dynamic loader. The
 commands above use the interpreter instead.
+
+## Check the browser client's message codec
+
+No server is needed. The suite reads the public `https://secchats.com/app.js`, takes the browser's own
+encoder (`messageJson`) and decoder (`parseWithLongIds`) from it verbatim, and checks them against the Lean
+oracle (`WireOracle.lean`). It uses random messages with adversarial strings and ids across the 64-bit range,
+in four directions: browser to Lean, Lean to browser, other clients' escapes to Lean, and reordered members
+with blanks to Lean.
+
+```sh
+node conformance/wire_conformance.js 2000 3                 # messages, seed [, path or URL of app.js]
+MUTATE=1 node conformance/wire_conformance.js 50 2          # plain JSON.parse instead: must report failures
+```
 
 ## Check a server
 
@@ -134,8 +171,9 @@ clean-up cannot be triggered on demand, so it is not exercised.
 
 ## Plan
 
-1. **Wire format.** Specify the JSON objects the clients and the server exchange, and prove encoding and
-   decoding inverse. This includes 64-bit message IDs, which JavaScript numbers cannot hold.
+1. **Wire format, second part.** Prove the `content` layer (base64 of UTF-8 text) lossless, and model the
+   server's request envelopes. The phone apps' own JSON codecs are represented so far only by the escapes
+   they write.
 2. **Confidentiality and authentication.** Model the handshake and message encryption symbolically, in
    Tamarin or ProVerif. The expected result is that messages stay secret from the server only if the two
    users compare the "Verify encryption" code, because the handshake itself is not authenticated.
