@@ -1,0 +1,122 @@
+theory Groups
+begin
+
+/*
+ * Secure Chats groups, on top of friend channels taken as given.
+ *
+ * Handshake.spthy shows what a friend channel's key is worth: secret when the two people compared their
+ * "Verify encryption" codes or met in person (unless a device is stolen), and known to the server
+ * otherwise (it can answer each side with its own key half). Here a channel is therefore just a key:
+ *   - a good channel (codes compared, or set up in person): a fresh key the server never sees;
+ *   - an unverified channel: a fresh key the server also holds.
+ * The attacker is again the server with the whole network, and a stolen device gives away every key on it.
+ *
+ * Groups as the apps run them (December 2026): the creator draws a random group key. A member invites a
+ * friend by sending the group's id and key encrypted under their channel key (/groupinv), or shows the
+ * group as a QR code to someone in the same room. Members post group messages encrypted under the group key.
+ */
+
+builtins: symmetric-encryption
+
+functions: kdf/1
+
+restriction Inequality:
+  "All x #i. Neq(x, x) @ i ==> F"
+
+/* ---------- Friend channels, abstract ---------- */
+
+rule GoodChannel:
+  [ Fr(~k) ]
+  --[ Neq($A, $B), Good($A, $B, ~k), Good($B, $A, ~k) ]->
+  [ !Chan($A, $B, ~k), !Chan($B, $A, ~k) ]
+
+rule UnverifiedChannel:
+  [ Fr(~k) ]
+  --[ Neq($A, $B), Unverified($A, $B, ~k), Unverified($B, $A, ~k) ]->
+  [ !Chan($A, $B, ~k), !Chan($B, $A, ~k), Out(~k) ]
+
+/* ---------- Groups ---------- */
+
+rule CreateGroup:
+  [ Fr(~gid), Fr(~gk) ]
+  --[ GroupCreated($C, ~gid, ~gk), Member($C, ~gid) ]->
+  [ !Group($C, ~gid, ~gk) ]
+
+rule Invite:
+  [ !Group(A, gid, gk), !Chan(A, B, k) ]
+  --[ Invited(A, B, gid, gk, k) ]->
+  [ Out(<'ginv', A, B, gid, senc(<gid, gk>, kdf(k))>) ]
+
+rule JoinByInvite:
+  [ !Chan(B, A, k), In(<'ginv', A, B, gid, senc(<gid, gk>, kdf(k))>) ]
+  --[ Joined(B, gid, gk), Member(B, gid) ]->
+  [ !Group(B, gid, gk) ]
+
+rule JoinByQR:
+  [ !Group(A, gid, gk) ]
+  --[ Neq(A, $B), JoinedInPerson($B, A, gid, gk), Member($B, gid) ]->
+  [ !Group($B, gid, gk) ]
+
+rule GroupSend:
+  [ !Group(A, gid, gk), Fr(~m) ]
+  --[ GroupSent(A, gid, ~m, gk) ]->
+  [ Out(<'gmsg', gid, senc(<A, ~m>, kdf(gk))>) ]
+
+/* ---------- A stolen device ---------- */
+
+rule StealChannelKey:
+  [ !Chan(A, B, k) ]
+  --[ Stolen(A) ]->
+  [ Out(k) ]
+
+rule StealGroupKey:
+  [ !Group(A, gid, gk) ]
+  --[ Stolen(A) ]->
+  [ Out(gk) ]
+
+/* ---------- Helper: where a member's group key comes from ---------- */
+
+/* A group key a member holds was drawn by the group's creator, or is one the attacker made up (a fake
+   invitation on a channel whose key it knows). */
+lemma group_key_origin [sources]:
+  "All B gid gk #j. Joined(B, gid, gk) @ j
+     ==> (Ex C #i. GroupCreated(C, gid, gk) @ i & i < j) | (Ex #k. KU(gk) @ k & k < j)"
+
+/* ---------- Sanity ---------- */
+
+lemma can_share_a_group:
+  exists-trace
+  "Ex C B gid gk m #i #j #s. GroupCreated(C, gid, gk) @ i & Joined(B, gid, gk) @ j & GroupSent(B, gid, m, gk) @ s
+     & not (Ex X #t. Stolen(X) @ t)"
+
+/* ---------- Group key secrecy ---------- */
+
+/* A group key stays secret when every invitation went over a good channel (codes compared, or set up in
+   person) and no device was stolen. Joining in person by QR is always fine. */
+lemma group_key_secret:
+  "All C gid gk #i. GroupCreated(C, gid, gk) @ i
+     & (All A B k #j. Invited(A, B, gid, gk, k) @ j ==> (Ex #g. Good(A, B, k) @ g))
+     & not (Ex X #s. Stolen(X) @ s)
+     ==> not (Ex #t. K(gk) @ t)"
+
+/* So are its messages. */
+lemma group_messages_secret:
+  "All C gid gk A m #i #s. GroupCreated(C, gid, gk) @ i & GroupSent(A, gid, m, gk) @ s
+     & (All X Y k #j. Invited(X, Y, gid, gk, k) @ j ==> (Ex #g. Good(X, Y, k) @ g))
+     & not (Ex X #t. Stolen(X) @ t)
+     ==> not (Ex #t. K(m) @ t)"
+
+/* Expected to find a trace: one invitation over an unverified channel hands the group key to the server,
+   with no device stolen. */
+lemma unverified_invite_leaks_group_key:
+  exists-trace
+  "Ex C gid gk #i #t. GroupCreated(C, gid, gk) @ i & K(gk) @ t & not (Ex X #s. Stolen(X) @ s)"
+
+/* Expected to find a trace: one stolen member device exposes the group, even when every invitation went over
+   a good channel. */
+lemma stolen_member_device_leaks_group_key:
+  exists-trace
+  "Ex C gid gk #i #t. GroupCreated(C, gid, gk) @ i & K(gk) @ t
+     & (All A B k #j. Invited(A, B, gid, gk, k) @ j ==> (Ex #g. Good(A, B, k) @ g))"
+
+end

@@ -5,8 +5,8 @@ conformance suites that check a running server against the same models.
 
 **Scope.** This proves properties of the protocol *design*, stated over models of the server. It does
 not prove the server's Java code or the clients' code. The conformance suites check that a running server
-behaves like the models on random traces. Nothing here is about encryption: confidentiality is the next
-milestone (see the plan below).
+behaves like the models on random traces. Confidentiality is covered separately, by symbolic models in
+Tamarin (see below).
 
 ## What is proven
 
@@ -67,6 +67,18 @@ fills in defaults for missing optional ones, and rejects ids outside the 64-bit 
 All proofs use core Lean only, with no Mathlib. They rely only on Lean's standard axioms: `propext` and
 `Quot.sound`, plus `Classical.choice` for some of the counterexamples. There is no `sorry` and no
 `native_decide`.
+
+### Confidentiality: Tamarin models
+
+Files: `tamarin/Handshake.spthy`, `tamarin/Groups.spthy`, results in [`tamarin/README.md`](tamarin/README.md).
+
+The attacker is the server together with the whole network, and cryptography is perfect. Tamarin proves
+that **once two friends compare the "Verify encryption" code, the server cannot learn their channel key,
+unless one of the two devices is stolen**. The same holds, messages included, for friends added in person by
+QR code. It also finds the two attacks the design allows. Without a code comparison, the server can sit in
+the middle and read everything. A stolen device decrypts messages sent before the theft, even on a channel
+set up in person, because channel keys never change: there is no forward secrecy. Message-level secrecy and
+authenticity after comparing codes, and group key secrecy, are not proved yet.
 
 ## What the proofs found on the real server
 
@@ -174,9 +186,8 @@ clean-up cannot be triggered on demand, so it is not exercised.
 1. **Wire format, second part.** Prove the `content` layer (base64 of UTF-8 text) lossless, and model the
    server's request envelopes. The phone apps' own JSON codecs are represented so far only by the escapes
    they write.
-2. **Confidentiality and authentication.** Model the handshake and message encryption symbolically, in
-   Tamarin or ProVerif. The expected result is that messages stay secret from the server only if the two
-   users compare the "Verify encryption" code, because the handshake itself is not authenticated.
+2. **Confidentiality, continued.** Close the open Tamarin lemmas (message-level secrecy and authenticity
+   after comparing codes, group key secrecy), then model forward secrecy before it ships.
 3. **Published claim.** Link the proven properties and the conformance results next to the site's
    published file hashes.
 

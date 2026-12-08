@@ -1,0 +1,163 @@
+theory Handshake
+begin
+
+/*
+ * Secure Chats: friend handshake, channel key, "Verify encryption" codes and stolen devices (groups: Groups.spthy),
+ * in the symbolic (Dolev-Yao) model: cryptography is perfect, and the attacker is the server together
+ * with the whole network. It reads, drops, replays, reorders and forges every message the clients
+ * exchange, and it can claim to be any user.
+ *
+ * The protocol as the apps run it (December 2026):
+ *  - Friend request (/connect): A makes a fresh ECDH key pair and sends its public half g^a through the
+ *    server to B. B accepts (/connect2) with its own fresh half g^b. Each side computes the shared secret,
+ *    and the channel key is SHA-256 of it: h(g^ab). Message contents are encrypted with a key derived from
+ *    the channel key (PBKDF2 then AES-256-GCM): senc(., kdf(k)). The keys never change afterwards.
+ *  - "Verify encryption": each app shows a code computed from its channel key, fp(k). The two people
+ *    compare the codes outside the app (in person or on a call they trust).
+ *  - Face to face ("paranoid mode"): the two halves are exchanged by scanning QR codes in person. The
+ *    server never carries them.
+ *  - A stolen device gives the thief every channel key and group key stored on it.
+ *
+ * Simplifications: user ids are public names; the server's bookkeeping (stored rows, consumed requests)
+ * is not modelled, because an attacker who controls delivery subsumes it; the 96-bit truncation of the
+ * code and the strength of P-521, AES-GCM and PBKDF2 are outside the symbolic model.
+ */
+
+builtins: diffie-hellman, symmetric-encryption
+
+functions: h/1, kdf/1, fp/1
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ i ==> x = y"
+
+/* Every client validates a friend's public half before using it: it must be a point of the curve, never the
+   point at infinity (the neutral element). The browser imports halves as JWK x/y coordinates, which cannot
+   express the point at infinity, and WebCrypto rejects points off the curve (checked: DataError); the Java
+   and iOS clients use their platforms' standard key validation (assumed here). */
+restriction ValidHalf:
+  "All x #i. ValidHalf(x) @ i ==> not (x = DH_neutral)"
+
+/* Comparing codes, or meeting in person, takes two different people. */
+restriction Inequality:
+  "All x #i. Neq(x, x) @ i ==> F"
+
+/* ---------- Friend handshake through the server ---------- */
+
+rule Request:
+  [ Fr(~xa) ]
+  --[ Ephemeral(~xa), Requested($A, $B, 'g'^~xa) ]->
+  [ Out(<'fr', $A, $B, 'g'^~xa>), Pending($A, $B, ~xa) ]
+
+rule Accept:
+  let k = h(X^~xb) in
+  [ In(<'fr', A, $B, X>), Fr(~xb) ]
+  --[ Ephemeral(~xb), ValidHalf(X), Accepted($B, A, k), Channel($B, A, k) ]->
+  [ Out(<'fra', $B, A, 'g'^~xb>), !Chan($B, A, k) ]
+
+rule Complete:
+  let k = h(Y^~xa) in
+  [ Pending($A, $B, ~xa), In(<'fra', $B, $A, Y>) ]
+  --[ ValidHalf(Y), Completed($A, $B, k), Channel($A, $B, k) ]->
+  [ !Chan($A, $B, k) ]
+
+/* Face to face: the halves travel by QR code between two people standing together. Anyone may have
+   photographed the public halves, so they are published; the server never relays them. */
+rule FaceToFace:
+  let k = h(('g'^~xa)^~xb) in
+  [ Fr(~xa), Fr(~xb) ]
+  --[ Ephemeral(~xa), Ephemeral(~xb), Neq($A, $B), InPerson($A, $B, k), InPerson($B, $A, k), Channel($A, $B, k), Channel($B, $A, k) ]->
+  [ Out('g'^~xa), Out('g'^~xb), !Chan($A, $B, k), !Chan($B, $A, k) ]
+
+/* "Verify encryption": the two people compare the codes their apps show. It succeeds only when the codes
+   are equal. */
+rule CompareCodes:
+  [ !Chan(A, B, kA), !Chan(B, A, kB) ]
+  --[ Neq(A, B), Eq(fp(kA), fp(kB)), Verified(A, B, kA), Verified(B, A, kB) ]->
+  [ ]
+
+/* ---------- Direct messages ---------- */
+
+rule Send:
+  [ !Chan(A, B, k), Fr(~m) ]
+  --[ Sent(A, B, ~m, k) ]->
+  [ Out(<'msg', A, B, senc(<A, B, ~m>, kdf(k))>) ]
+
+rule Receive:
+  [ !Chan(B, A, k), In(<'msg', A, B, senc(<A, B, m>, kdf(k))>) ]
+  --[ Received(B, A, m, k) ]->
+  [ ]
+
+/* ---------- A stolen device ---------- */
+
+rule StealChannelKey:
+  [ !Chan(A, B, k) ]
+  --[ Stolen(A) ]->
+  [ Out(k) ]
+
+/* ---------- A stolen device reads the past (placed before the helper lemmas, which steer the search away) ---------- */
+
+/* Expected to find a trace: no forward secrecy. Even on a channel set up in person, a message sent BEFORE a
+   device is stolen is readable afterwards, because the channel key never changes. */
+lemma stolen_after_meeting_reads_the_past:
+  exists-trace
+  "Ex A B m k #f #i #s #t. InPerson(A, B, k) @ f & Sent(A, B, m, k) @ i & Stolen(B) @ s & i < s & K(m) @ t"
+
+/* ---------- Helper lemmas, proved first and reused by the ones below ---------- */
+
+/* No ECDH exponent ever reaches the attacker: no rule sends one, and a stolen device holds only the derived
+   channel keys. */
+lemma exponents_secret [reuse]:
+  "All x #i. Ephemeral(x) @ i ==> not (Ex #j. K(x) @ j)"
+
+/* A channel key whose codes were compared is secret unless one of the two devices is stolen. */
+lemma compared_key_secret [reuse]:
+  "All A B k #v. Verified(A, B, k) @ v
+     ==> not (Ex #j. K(k) @ j) | (Ex #s. Stolen(A) @ s) | (Ex #s. Stolen(B) @ s)"
+
+/* A channel key set up in person is secret unless one of the two devices is stolen. */
+lemma in_person_key_secret [reuse]:
+  "All A B k #f. InPerson(A, B, k) @ f
+     ==> not (Ex #j. K(k) @ j) | (Ex #s. Stolen(A) @ s) | (Ex #s. Stolen(B) @ s)"
+
+/* ---------- Sanity: every scenario can run ---------- */
+
+lemma can_verify_and_talk:
+  exists-trace
+  "Ex A B m k #i #j #r. Verified(A, B, k) @ i & Sent(A, B, m, k) @ j & Received(B, A, m, k) @ r
+     & not (Ex X #s. Stolen(X) @ s)"
+
+lemma can_talk_after_meeting:
+  exists-trace
+  "Ex A B m k #i #j. InPerson(A, B, k) @ i & Sent(A, B, m, k) @ j"
+
+/* ---------- 1. Without comparing codes, the server can read messages ---------- */
+
+/* Expected FALSIFIED: the server answers each side's request with its own half, holds two channel keys
+   and relays every message, reading it on the way. No device needs to be stolen. */
+lemma secret_without_codes:
+  "All A B m k #i. Sent(A, B, m, k) @ i & not (Ex X #s. Stolen(X) @ s)
+     ==> not (Ex #j. K(m) @ j)"
+
+/* ---------- 2. After comparing codes, messages stay secret ---------- */
+
+lemma secret_after_codes:
+  "All A B m k #i #v. Sent(A, B, m, k) @ i & Verified(A, B, k) @ v
+     ==> not (Ex #j. K(m) @ j) | (Ex #s. Stolen(A) @ s) | (Ex #s. Stolen(B) @ s)"
+
+lemma secret_after_meeting:
+  "All A B m k #i #f. Sent(A, B, m, k) @ i & InPerson(A, B, k) @ f
+     ==> not (Ex #j. K(m) @ j) | (Ex #s. Stolen(A) @ s) | (Ex #s. Stolen(B) @ s)"
+
+/* Once the codes match, a message received on that channel was sent by the friend, to this user. */
+lemma authentic_after_codes:
+  "All A B m k #r #v. Received(B, A, m, k) @ r & Verified(B, A, k) @ v
+     ==> (Ex #i. Sent(A, B, m, k) @ i & i < r) | (Ex #s. Stolen(A) @ s) | (Ex #s. Stolen(B) @ s)"
+
+/* Open: the same attack on a channel whose codes were compared. The trace should exist as well, but the search
+   has not found it within 5 minutes, with or without the helper lemmas. */
+lemma stolen_device_reads_the_past:
+  exists-trace
+  "Ex A B m k #i #v #s #t. Verified(A, B, k) @ v & Sent(A, B, m, k) @ i & Stolen(B) @ s & i < s
+     & K(m) @ t"
+
+end
