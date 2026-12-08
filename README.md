@@ -75,8 +75,9 @@ Files: `tamarin/Handshake.spthy`, `tamarin/Groups.spthy`, results in [`tamarin/R
 The attacker is the server together with the whole network, and cryptography is perfect. Tamarin proves
 that **once two friends compare the "Verify encryption" code, the server cannot learn their channel key,
 unless one of the two devices is stolen**. The same holds, messages included, for friends added in person by
-QR code. It also finds the two attacks the design allows. Without a code comparison, the server can sit in
-the middle and read everything. A stolen device decrypts messages sent before the theft, even on a channel
+QR code. It also finds the two attacks the design allows. For friends added through the server without a code
+comparison, the server can sit in the middle and read everything. This does not apply to friends added in
+person by QR code, whose key halves never pass through the server. A stolen device decrypts messages sent before the theft, even on a channel
 set up in person, because channel keys never change: there is no forward secrecy. Message-level secrecy and
 authenticity after comparing codes, and group key secrecy, are not proved yet.
 
